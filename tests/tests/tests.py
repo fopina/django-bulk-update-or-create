@@ -5,6 +5,35 @@ from tests.models import RandomData
 
 
 class Test(TestCase):
+    def test_default_match_field(self):
+        existing = RandomData.objects.create(uuid=1, data='old')
+        items = [
+            RandomData(pk=existing.pk, uuid=1, data='updated'),
+            RandomData(uuid=2, data='new'),
+            RandomData(uuid=3, data='another'),
+        ]
+        RandomData.objects.bulk_update_or_create(items, ['data'])
+        self.assertEqual(
+            list(RandomData.objects.order_by('uuid').values_list('data', flat=True)),
+            ['updated', 'new', 'another'],
+        )
+
+    def test_default_match_field_without_primary_keys(self):
+        items = [RandomData(uuid=1), RandomData(uuid=2)]
+        with self.assertNumQueries(2):
+            batches = list(RandomData.objects.bulk_update_or_create(items, ['data'], yield_objects=True))
+        created, updated = batches[0]
+        self.assertEqual(created, items)
+        self.assertEqual(list(updated), [])
+        self.assertEqual(RandomData.objects.count(), 2)
+
+    def test_pk_in_multiple_match_fields(self):
+        existing = RandomData.objects.create(uuid=1, data='old')
+        with RandomData.objects.bulk_update_or_create_context(['data'], match_field=('pk', 'uuid')) as bulkit:
+            bulkit.queue(RandomData(pk=existing.pk, uuid=1, data='updated'))
+        existing.refresh_from_db()
+        self.assertEqual(existing.data, 'updated')
+
     def test_all_create(self):
         items = [RandomData(uuid=i, data=i) for i in range(10)]
         # 1 select + 10 creates, all new

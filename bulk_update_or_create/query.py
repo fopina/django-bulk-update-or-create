@@ -1,3 +1,4 @@
+import itertools
 from types import TracebackType
 from typing import Any, Callable, Generator, List, Optional, Tuple, Type, Union
 
@@ -135,7 +136,8 @@ class BulkUpdateOrCreateMixin:
         if not update_fields:
             raise ValueError('update_fields cannot be empty')
         match_field = (match_field,) if isinstance(match_field, str) else match_field
-        _match_fields = [self.model._meta.get_field(name) for name in match_field]
+        opts = self.model._meta
+        _match_fields = [opts.pk if name == 'pk' else opts.get_field(name) for name in match_field]
         _update_fields = [self.model._meta.get_field(name) for name in update_fields]
         if any(not f.concrete or f.many_to_many for f in _update_fields):
             raise ValueError('bulk_update_or_create() can only be used with concrete fields.')
@@ -154,11 +156,19 @@ class BulkUpdateOrCreateMixin:
 
         _obj_key_getter, _obj_filter = self.__bulk_update_or_create_inner_methods(_match_fields, case_insensitive_match)
 
+        match_by_pk = opts.pk in _match_fields
         for batch in batches:
-            obj_map = {_obj_key_getter(obj): obj for obj in batch}
+            obj_map = {}
+            without_pk = []
+            for obj in batch:
+                # Unsaved objects with no primary key cannot match a row or share a single None key.
+                if match_by_pk and obj.pk is None:
+                    without_pk.append(obj)
+                else:
+                    obj_map[_obj_key_getter(obj)] = obj
 
             # mass select for bulk_update on existing ones
-            to_update = self.filter(_obj_filter(obj_map))
+            to_update = self.filter(_obj_filter(obj_map)) if obj_map else self.none()
 
             for to_u in to_update:
                 obj = obj_map[_obj_key_getter(to_u)]
@@ -169,7 +179,7 @@ class BulkUpdateOrCreateMixin:
 
             # .create on the remaining (bulk_create won't work on multi-table inheritance models...)
             created_objs = []
-            for obj in obj_map.values():
+            for obj in itertools.chain(obj_map.values(), without_pk):
                 obj.save()
                 created_objs.append(obj)
             if yield_objects:
